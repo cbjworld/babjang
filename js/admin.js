@@ -92,6 +92,7 @@ function renderSuperAdminTable() {
         <input type="checkbox" class="superadmin-babjang-check" data-mid="${m.id}" ${m.isBabjang ? 'checked' : ''}>
       </td>
       <td style="white-space:nowrap;">
+        <button class="superadmin-password-btn">비밀번호 변경</button>
         <button class="superadmin-move-btn" data-mid="${m.id}">부서이동</button>
         <button class="superadmin-delete-btn" data-mid="${m.id}">삭제</button>
       </td>
@@ -121,6 +122,10 @@ function renderSuperAdminTable() {
         cb.disabled = false;
       }
     });
+  });
+
+  tbody.querySelectorAll('.superadmin-password-btn').forEach((btn, i) => {
+    btn.addEventListener('click', () => openPasswordDialog(filtered[i]));
   });
 
   tbody.querySelectorAll('.superadmin-move-btn').forEach(btn => {
@@ -208,5 +213,61 @@ document.getElementById('moveMemberConfirmBtn').addEventListener('click', async 
     alert(err.message || '이동 중 문제가 발생했어요.');
   } finally {
     confirmBtn.disabled = false;
+  }
+});
+
+const passwordDialog = document.getElementById('passwordDialog');
+const passwordForm = document.getElementById('passwordForm');
+const passwordSave = document.getElementById('passwordSave');
+const passwordCancel = document.getElementById('passwordCancel');
+const passwordStatus = document.getElementById('passwordStatus');
+let passwordMember = null;
+
+function openPasswordDialog(member) {
+  passwordMember = member;
+  document.getElementById('passwordTarget').textContent =
+    member.name + ' (' + formatGroupKeyLabel(member.team) + ')';
+  passwordStatus.textContent = '';
+  passwordDialog.showModal();
+  document.getElementById('newPassword').focus();
+}
+
+passwordCancel.addEventListener('click', () => passwordDialog.close());
+passwordDialog.addEventListener('cancel', event => {
+  if (passwordSave.disabled) event.preventDefault();
+});
+passwordDialog.addEventListener('close', () => {
+  passwordForm.reset();
+  passwordMember = null;
+});
+passwordForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (passwordSave.disabled || !passwordMember) return;
+  const member = passwordMember;
+  const password = document.getElementById('newPassword').value;
+  if (!password || password !== document.getElementById('repeatPassword').value) {
+    passwordStatus.textContent = '새 비밀번호를 두 칸에 똑같이 입력해 줘.';
+    return;
+  }
+  passwordCancel.disabled = passwordSave.disabled = true;
+  passwordStatus.textContent = '관리자 권한 확인 중…';
+  try {
+    const auth = firebase.auth();
+    const user = auth.currentUser || (await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider())).user;
+    const token = await user.getIdTokenResult(true);
+    if (token.claims.admin !== true) {
+      await auth.signOut();
+      passwordStatus.textContent = '관리자 권한이 있는 Google 계정으로 다시 시도해 줘.';
+      return;
+    }
+    const passwordHash = await hashPassword(password);
+    await db.collection('members').doc(member.id).update({ passwordHash });
+    member.passwordHash = passwordHash;
+    passwordDialog.close();
+    alert(member.name + '님의 비밀번호를 변경했어.');
+  } catch (err) {
+    passwordStatus.textContent = '변경하지 못했어. 관리자 로그인과 저장 권한을 확인해 줘. (' + (err.code || '오류') + ')';
+  } finally {
+    passwordCancel.disabled = passwordSave.disabled = false;
   }
 });
