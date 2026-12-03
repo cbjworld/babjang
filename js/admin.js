@@ -68,6 +68,11 @@ function formatGroupKeyLabel(groupKey) {
   return idx === -1 ? groupKey : `${groupKey.slice(0, idx)} · ${groupKey.slice(idx + 2)}`;
 }
 
+function escapeMemberText(value) {
+  return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+}
+
 function renderSuperAdminTable() {
   const keyword = document.getElementById('superAdminSearchInput').value.trim().toLowerCase();
   const tbody = document.getElementById('superAdminTableBody');
@@ -86,15 +91,15 @@ function renderSuperAdminTable() {
 
   tbody.innerHTML = filtered.map(m => `
     <tr>
-      <td><a href="#" class="superadmin-login-as" data-mid="${m.id}" style="color:#245; text-decoration:underline dotted;">${m.name}</a></td>
-      <td>${formatGroupKeyLabel(m.team)}</td>
+      <td><a href="#" class="superadmin-login-as" data-mid="${escapeMemberText(m.id)}" style="color:#245; text-decoration:underline dotted;">${escapeMemberText(m.name)}</a></td>
+      <td>${escapeMemberText(formatGroupKeyLabel(m.team))}</td>
       <td style="text-align:center;">
-        <input type="checkbox" class="superadmin-babjang-check" data-mid="${m.id}" ${m.isBabjang ? 'checked' : ''}>
+        <input type="checkbox" class="superadmin-babjang-check" data-mid="${escapeMemberText(m.id)}" ${m.isBabjang ? 'checked' : ''}>
       </td>
       <td style="white-space:nowrap;">
         <button class="superadmin-password-btn">비밀번호 변경</button>
-        <button class="superadmin-move-btn" data-mid="${m.id}">부서이동</button>
-        <button class="superadmin-delete-btn" data-mid="${m.id}">삭제</button>
+        <button class="superadmin-move-btn" data-mid="${escapeMemberText(m.id)}">부서이동</button>
+        <button class="superadmin-delete-btn" data-mid="${escapeMemberText(m.id)}">삭제</button>
       </td>
     </tr>
   `).join('');
@@ -143,6 +148,7 @@ async function deleteMemberFromSuperAdmin(memberId) {
   if (!confirm(`"${member.name}" (${formatGroupKeyLabel(member.team)})님을 삭제할까요?\n(과거 식권 사용 기록은 그대로 남아있고, 로그인 계정만 삭제돼요. 재로그인하면 새 비밀번호로 다시 등록할 수 있어요.)`)) return;
 
   try {
+    await requireMemberAdmin();
     await deleteMemberDoc(memberId);
     allMembersCache = allMembersCache.filter(m => m.id !== memberId);
     renderSuperAdminTable();
@@ -202,6 +208,7 @@ document.getElementById('moveMemberConfirmBtn').addEventListener('click', async 
   const confirmBtn = document.getElementById('moveMemberConfirmBtn');
   confirmBtn.disabled = true;
   try {
+    await requireMemberAdmin();
     const result = await moveMemberToTeam(moveMemberTarget, newGroupKey);
     allMembersCache = allMembersCache.filter(m => m.id !== moveMemberTarget.id);
     allMembersCache.push({ ...moveMemberTarget, id: result.newDocId, team: newGroupKey });
@@ -252,22 +259,36 @@ passwordForm.addEventListener('submit', async event => {
   passwordCancel.disabled = passwordSave.disabled = true;
   passwordStatus.textContent = '관리자 권한 확인 중…';
   try {
-    const auth = firebase.auth();
-    const user = auth.currentUser || (await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider())).user;
-    const token = await user.getIdTokenResult(true);
-    if (token.claims.admin !== true) {
-      await auth.signOut();
-      passwordStatus.textContent = '관리자 권한이 있는 Google 계정으로 다시 시도해 줘.';
-      return;
-    }
+    await requireMemberAdmin();
     const passwordHash = await hashPassword(password);
     await db.collection('members').doc(member.id).update({ passwordHash });
     member.passwordHash = passwordHash;
     passwordDialog.close();
     alert(member.name + '님의 비밀번호를 변경했어.');
   } catch (err) {
+    if (!err.code) { passwordStatus.textContent = err.message; return; }
     passwordStatus.textContent = '변경하지 못했어. 관리자 로그인과 저장 권한을 확인해 줘. (' + (err.code || '오류') + ')';
   } finally {
     passwordCancel.disabled = passwordSave.disabled = false;
   }
 });
+
+async function requireMemberAdmin() {
+  const auth = firebase.auth();
+  if (!auth.currentUser) {
+    await auth.setPersistence(firebase.auth.Auth.Persistence.NONE);
+    const provider = new firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    await auth.signInWithPopup(provider);
+  }
+  try {
+    // A server read checks the same rule used for member account writes.
+    await db.collection('adminChecks').doc('memberManagement').get({ source: 'server' });
+  } catch (error) {
+    if (error.code === 'permission-denied') {
+      await auth.signOut();
+      throw new Error('등록된 관리자 Google 계정으로 다시 로그인해 줘.');
+    }
+    throw error;
+  }
+}
